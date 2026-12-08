@@ -816,10 +816,10 @@ export class YCodeCell
     for (const output of this._youtputs.toJSON()) {
       if (output?.output_type !== 'stdin') {
         outputs.push(output);
-      } else if (output.submitted === true) {
+      } else if (typeof output.value === 'string') {
         const prompt = output.prompt ?? '';
         const separator = prompt && !/\s$/.test(prompt) ? ' ' : '';
-        const value = output.password ? '········' : (output.value ?? '');
+        const value = output.password ? '········' : output.value;
         outputs.push({
           name: 'stdin',
           // eslint-disable-next-line camelcase

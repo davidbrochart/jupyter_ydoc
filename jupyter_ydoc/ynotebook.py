@@ -25,6 +25,33 @@ NBFORMAT_MINOR_VERSION = 5
 _CELL_KEY_TYPE_MAP = {"metadata": Map, "source": Text, "outputs": Array}
 
 
+def add_stdin_output(outputs: Array, prompt: str = "", password: bool = False) -> Map:
+    """
+    Appends a stdin output to the cell outputs and returns the appended Map.
+
+    A null value is pending. A string, including an empty string, is submitted.
+
+    .. code-block:: json
+
+        {
+            "output_type": "stdin",
+            "password": false,
+            "prompt": "",
+            "value": null
+        }
+    """
+    stdin_output = Map(
+        {
+            "output_type": "stdin",
+            "password": password,
+            "prompt": prompt,
+            "value": None,
+        }
+    )
+    outputs.append(stdin_output)
+    return stdin_output
+
+
 class YNotebook(YBaseDoc):
     """
     Extends :class:`YBaseDoc`, and represents a Notebook document.
@@ -137,10 +164,10 @@ class YNotebook(YBaseDoc):
             for output in cell["outputs"]:
                 if output.get("output_type") != "stdin":
                     outputs.append(output)
-                elif output.get("submitted") is True:
+                elif isinstance(value := output.get("value"), str):
                     prompt = output.get("prompt", "")
                     separator = " " if prompt and not prompt[-1].isspace() else ""
-                    value = "········" if output.get("password") else output.get("value", "")
+                    value = "········" if output.get("password") else value
                     outputs.append(
                         {
                             "name": "stdin",

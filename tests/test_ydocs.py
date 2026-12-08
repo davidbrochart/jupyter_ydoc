@@ -55,7 +55,7 @@ def test_yblob():
 
 @pytest.mark.parametrize(
     ("password", "value", "exported_value"),
-    [(False, "David", "David"), (True, "secret", "········")],
+    [(False, "David", "David"), (True, "secret", "········"), (False, "", "")],
 )
 def test_stdin_output(password, value, exported_value):
     ynotebook = YNotebook()
@@ -67,12 +67,10 @@ def test_stdin_output(password, value, exported_value):
     )
     ycell = ynotebook.ycells[0]
     youtputs = ycell["outputs"]
-    stdin_idx = add_stdin_output(youtputs, prompt="Who are you?", password=password)
-    stdin_output = youtputs[stdin_idx]
-    stdin = stdin_output["value"]
-    stdin += value
+    stdin_output = add_stdin_output(youtputs, prompt="Who are you?", password=password)
+    assert stdin_output["value"] is None
     assert ynotebook.get()["cells"][0]["outputs"] == []
-    stdin_output["submitted"] = True
+    stdin_output["value"] = value
 
     assert ynotebook.get()["cells"][0]["outputs"] == [
         {
@@ -87,7 +85,6 @@ def test_stdin_output(password, value, exported_value):
             "value": value,
             "prompt": "Who are you?",
             "password": password,
-            "submitted": True,
         }
     ]
 

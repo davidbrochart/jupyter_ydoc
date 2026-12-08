@@ -28,7 +28,8 @@ describe('@jupyter/ydoc', () => {
   describe('YCell standalone', () => {
     test.each([
       [false, 'David', 'David'],
-      [true, 'secret', '········']
+      [true, 'secret', '········'],
+      [false, '', '']
     ])('exports submitted stdin with password=%s', (password, value, text) => {
       const cell = YCodeCell.create();
       const stdout = { name: 'stdout', output_type: 'stream', text: 'Ready\n' };
@@ -38,14 +39,13 @@ describe('@jupyter/ydoc', () => {
           output_type: 'stdin',
           prompt: 'Who are you? ',
           password,
-          submitted: false,
-          value: new Y.Text(value)
+          value: null
         })
       );
       cell.youtputs.push([input]);
 
       expect(cell.getOutputs()).toEqual([stdout]);
-      input.set('submitted', true);
+      input.set('value', value);
       const expectedOutputs = [
         stdout,
         {
@@ -56,7 +56,7 @@ describe('@jupyter/ydoc', () => {
       ];
       expect(cell.getOutputs()).toEqual(expectedOutputs);
       expect(cell.toJSON().outputs).toEqual(expectedOutputs);
-      expect(input.get('value')?.toString()).toBe(value);
+      expect(input.get('value')).toBe(value);
       cell.dispose();
     });
 
