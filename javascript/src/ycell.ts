@@ -813,14 +813,9 @@ export class YCodeCell
    */
   getOutputs(): Array<nbformat.IOutput> {
     return JSONExt.deepCopy(
-      this._youtputs.toJSON().filter(
-        // Filter out stdin output.
-        el => !(el !==null &&
-        typeof el === 'object' &&
-        Object.hasOwn(el, 'output_type') &&
-        el['output_type'] === 'stdin')
-      )
+      this._youtputs.toJSON().filter(output => output?.output_type !== 'stdin')
     );
+  }
 
   createOutputs(outputs: Array<nbformat.IOutput>): Array<Y.Map<any>> {
     const newOutputs: Array<Y.Map<any>> = [];
@@ -845,7 +840,6 @@ export class YCodeCell
       newOutputs.push(newOutput);
     }
     return newOutputs;
->>>>>>> main
   }
 
   /**

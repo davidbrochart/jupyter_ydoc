@@ -69,23 +69,16 @@ def test_stdin_output():
     stdin += "mypassword"
     stdin_output["submitted"] = True
 
-    cell = ycell.to_py()
-    # cell ID is random, ignore that
-    del cell["id"]
-    assert cell == {
-        "outputs": [
-            {
-                "output_type": "stdin",
-                "value": "mypassword",
-                "prompt": "pwd:",
-                "password": True,
-                "submitted": True,
-            }
-        ],
-        "source": "",
-        "metadata": {},
-        "cell_type": "code",
-    }
+    assert youtputs.to_py() == [
+        {
+            "output_type": "stdin",
+            "value": "mypassword",
+            "prompt": "pwd:",
+            "password": True,
+            "submitted": True,
+        }
+    ]
+    assert ynotebook.get_cell(0)["outputs"] == []
 
 
 @pytest.mark.anyio
