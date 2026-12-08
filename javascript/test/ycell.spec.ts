@@ -44,17 +44,18 @@ describe('@jupyter/ydoc', () => {
       );
       cell.youtputs.push([input]);
 
-      expect(cell.toJSON().outputs).toEqual([stdout]);
+      expect(cell.getOutputs()).toEqual([stdout]);
       input.set('submitted', true);
-      expect(cell.toJSON().outputs).toEqual([
+      const expectedOutputs = [
         stdout,
         {
           name: 'stdin',
           output_type: 'stream',
           text: [`Who are you? ${text}\n`]
         }
-      ]);
-      expect(cell.getOutputs()).toEqual([stdout]);
+      ];
+      expect(cell.getOutputs()).toEqual(expectedOutputs);
+      expect(cell.toJSON().outputs).toEqual(expectedOutputs);
       expect(input.get('value')?.toString()).toBe(value);
       cell.dispose();
     });

@@ -812,9 +812,23 @@ export class YCodeCell
    * Execution, display, or stream outputs.
    */
   getOutputs(): Array<nbformat.IOutput> {
-    return JSONExt.deepCopy(
-      this._youtputs.toJSON().filter(output => output?.output_type !== 'stdin')
-    );
+    const outputs: nbformat.IOutput[] = [];
+    for (const output of this._youtputs.toJSON()) {
+      if (output?.output_type !== 'stdin') {
+        outputs.push(output);
+      } else if (output.submitted === true) {
+        const prompt = output.prompt ?? '';
+        const separator = prompt && !/\s$/.test(prompt) ? ' ' : '';
+        const value = output.password ? '········' : (output.value ?? '');
+        outputs.push({
+          name: 'stdin',
+          // eslint-disable-next-line camelcase
+          output_type: 'stream',
+          text: [`${prompt}${separator}${value}\n`]
+        });
+      }
+    }
+    return JSONExt.deepCopy(outputs);
   }
 
   createOutputs(outputs: Array<nbformat.IOutput>): Array<Y.Map<any>> {
@@ -934,25 +948,9 @@ export class YCodeCell
    * Serialize the model to JSON.
    */
   toJSON(): nbformat.ICodeCell {
-    const outputs: nbformat.IOutput[] = [];
-    for (const output of this._youtputs.toJSON()) {
-      if (output?.output_type !== 'stdin') {
-        outputs.push(output);
-      } else if (output.submitted === true) {
-        const prompt = output.prompt ?? '';
-        const separator = prompt && !/\s$/.test(prompt) ? ' ' : '';
-        const value = output.password ? '········' : (output.value ?? '');
-        outputs.push({
-          name: 'stdin',
-          // eslint-disable-next-line camelcase
-          output_type: 'stream',
-          text: [`${prompt}${separator}${value}\n`]
-        });
-      }
-    }
     return {
       ...(super.toJSON() as nbformat.ICodeCell),
-      outputs: JSONExt.deepCopy(outputs),
+      outputs: this.getOutputs(),
       execution_count: this.execution_count
     };
   }
