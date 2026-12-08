@@ -132,16 +132,23 @@ class YNotebook(YBaseDoc):
             and not cell["attachments"]
         ):
             del cell["attachments"]
-        # filter out stdin output
-        outputs = cell.get("outputs", [])
-        del_outputs = []
-        for idx, output in enumerate(outputs):
-            if output["output_type"] == "stdin":
-                del_outputs.append(idx)
-        deleted = 0
-        for idx in del_outputs:
-            del outputs[idx - deleted]
-            deleted += 1
+        if "outputs" in cell:
+            outputs = []
+            for output in cell["outputs"]:
+                if output.get("output_type") != "stdin":
+                    outputs.append(output)
+                elif output.get("submitted") is True:
+                    prompt = output.get("prompt", "")
+                    separator = " " if prompt and not prompt[-1].isspace() else ""
+                    value = "········" if output.get("password") else output.get("value", "")
+                    outputs.append(
+                        {
+                            "name": "stdin",
+                            "output_type": "stream",
+                            "text": [f"{prompt}{separator}{value}\n"],
+                        }
+                    )
+            cell["outputs"] = outputs
         return cell
 
     def append_cell(self, value: dict[str, Any]) -> None:

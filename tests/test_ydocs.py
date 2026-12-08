@@ -53,7 +53,11 @@ def test_yblob():
     assert event.keys["bytes"]["newValue"] == b"345"
 
 
-def test_stdin_output():
+@pytest.mark.parametrize(
+    ("password", "value", "exported_value"),
+    [(False, "David", "David"), (True, "secret", "········")],
+)
+def test_stdin_output(password, value, exported_value):
     ynotebook = YNotebook()
     ynotebook.append_cell(
         {
@@ -63,22 +67,29 @@ def test_stdin_output():
     )
     ycell = ynotebook.ycells[0]
     youtputs = ycell["outputs"]
-    stdin_idx = add_stdin_output(youtputs, prompt="pwd:", password=True)
+    stdin_idx = add_stdin_output(youtputs, prompt="Who are you?", password=password)
     stdin_output = youtputs[stdin_idx]
     stdin = stdin_output["value"]
-    stdin += "mypassword"
+    stdin += value
+    assert ynotebook.get()["cells"][0]["outputs"] == []
     stdin_output["submitted"] = True
 
+    assert ynotebook.get()["cells"][0]["outputs"] == [
+        {
+            "name": "stdin",
+            "output_type": "stream",
+            "text": [f"Who are you? {exported_value}\n"],
+        }
+    ]
     assert youtputs.to_py() == [
         {
             "output_type": "stdin",
-            "value": "mypassword",
-            "prompt": "pwd:",
-            "password": True,
+            "value": value,
+            "prompt": "Who are you?",
+            "password": password,
             "submitted": True,
         }
     ]
-    assert ynotebook.get_cell(0)["outputs"] == []
 
 
 @pytest.mark.anyio

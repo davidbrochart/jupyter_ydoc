@@ -3,6 +3,7 @@
 // Distributed under the terms of the Modified BSD License.
 
 import { createStandaloneCell, IMapChange, YCodeCell, YNotebook } from '../src';
+import * as Y from 'yjs';
 
 describe('@jupyter/ydoc', () => {
   // Fix awareness timeout open handle
@@ -25,6 +26,39 @@ describe('@jupyter/ydoc', () => {
   });
 
   describe('YCell standalone', () => {
+    test.each([
+      [false, 'David', 'David'],
+      [true, 'secret', '········']
+    ])('exports submitted stdin with password=%s', (password, value, text) => {
+      const cell = YCodeCell.create();
+      const stdout = { name: 'stdout', output_type: 'stream', text: 'Ready\n' };
+      cell.setOutputs([stdout]);
+      const input = new Y.Map(
+        Object.entries({
+          output_type: 'stdin',
+          prompt: 'Who are you? ',
+          password,
+          submitted: false,
+          value: new Y.Text(value)
+        })
+      );
+      cell.youtputs.push([input]);
+
+      expect(cell.toJSON().outputs).toEqual([stdout]);
+      input.set('submitted', true);
+      expect(cell.toJSON().outputs).toEqual([
+        stdout,
+        {
+          name: 'stdin',
+          output_type: 'stream',
+          text: [`Who are you? ${text}\n`]
+        }
+      ]);
+      expect(cell.getOutputs()).toEqual([stdout]);
+      expect(input.get('value')?.toString()).toBe(value);
+      cell.dispose();
+    });
+
     test('should set source', () => {
       const codeCell = YCodeCell.create();
       codeCell.setSource('test');
