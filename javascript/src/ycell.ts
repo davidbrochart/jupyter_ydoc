@@ -10,6 +10,7 @@ import { Awareness } from 'y-protocols/awareness';
 import * as Y from 'yjs';
 import type {
   CellChange,
+  IExecutionState,
   IMapChange,
   ISharedAttachmentsCell,
   ISharedBaseCell,
@@ -92,7 +93,7 @@ export const createCell = (
         ymetadata
       );
       const cCell = cell as Partial<nbformat.ICodeCell>;
-      ycell.execution_count = cCell.execution_count ?? null;
+      ycell.setExecutionCount(cCell.execution_count ?? null);
       if (cCell.outputs) {
         ycell.setOutputs(cCell.outputs);
       }
@@ -170,8 +171,12 @@ export class YBaseCell<Metadata extends nbformat.IBaseCellMetadata>
     this._undoManager = null;
     if (options.notebook) {
       this._notebook = options.notebook as YNotebook;
-      // We cannot create a undo manager with the cell not yet attached in the notebook
-      // so we defer that to the notebook insertCell method
+      if (this._notebook.disableDocumentWideUndoRedo) {
+        this._undoManager = new Y.UndoManager([this.ymodel], {
+          trackedOrigins: new Set([this]),
+          doc: this._notebook.ydoc
+        });
+      }
     } else {
       // Standalone cell
       const doc = new Y.Doc();
@@ -186,7 +191,7 @@ export class YBaseCell<Metadata extends nbformat.IBaseCellMetadata>
   }
 
   /**
-   * Cell notebook awareness or null if the cell is standalone.
+   * Cell notebook awareness or null.
    */
   get awareness(): Awareness | null {
     return this._awareness ?? this.notebook?.awareness ?? null;
@@ -266,6 +271,24 @@ export class YBaseCell<Metadata extends nbformat.IBaseCellMetadata>
   }
 
   /**
+   * The dirty state of the notebook the cell belongs to, if any.
+   */
+  get dirty(): boolean {
+    return this.notebook?.dirty === true;
+  }
+
+  /**
+   * Set the dirty state of the notebook the cell belongs to, if any.
+   *
+   * @param value New dirty state value
+   */
+  set dirty(value: boolean) {
+    if (this.notebook) {
+      this.notebook.dirty = value;
+    }
+  }
+
+  /**
    * Cell input content.
    */
   get source(): string {
@@ -285,22 +308,6 @@ export class YBaseCell<Metadata extends nbformat.IBaseCellMetadata>
     return this.notebook?.disableDocumentWideUndoRedo
       ? this._undoManager
       : this.notebook.undoManager;
-  }
-
-  /**
-   * Defer setting the undo manager as it requires the
-   * cell to be attached to the notebook Y document.
-   */
-  setUndoManager(): void {
-    if (this._undoManager) {
-      throw new Error('The cell undo manager is already set.');
-    }
-
-    if (this._notebook && this._notebook.disableDocumentWideUndoRedo) {
-      this._undoManager = new Y.UndoManager([this.ymodel], {
-        trackedOrigins: new Set([this])
-      });
-    }
   }
 
   readonly ymodel: Y.Map<any>;
@@ -333,15 +340,23 @@ export class YBaseCell<Metadata extends nbformat.IBaseCellMetadata>
   /**
    * Undo an operation.
    */
-  undo(): void {
-    this.undoManager?.undo();
+  undo(): boolean {
+    const undone = !!this.undoManager?.undo();
+    if (undone) {
+      this.dirty = true;
+    }
+    return undone;
   }
 
   /**
    * Redo an operation.
    */
-  redo(): void {
-    this.undoManager?.redo();
+  redo(): boolean {
+    const redone = !!this.undoManager?.redo();
+    if (redone) {
+      this.dirty = true;
+    }
+    return redone;
   }
 
   /**
@@ -391,13 +406,14 @@ export class YBaseCell<Metadata extends nbformat.IBaseCellMetadata>
   /**
    * Sets cell's source.
    *
-   * @param value: New source.
+   * @param value New source.
    */
   setSource(value: string): void {
     this.transact(() => {
       this.ysource.delete(0, this.ysource.length);
       this.ysource.insert(0, value);
     });
+    this.dirty = true;
     // @todo Do we need proper replace semantic? This leads to issues in editor bindings because they don't switch source.
     // this.ymodel.set('source', new Y.Text(value));
   }
@@ -405,11 +421,11 @@ export class YBaseCell<Metadata extends nbformat.IBaseCellMetadata>
   /**
    * Replace content from `start' to `end` with `value`.
    *
-   * @param start: The start index of the range to replace (inclusive).
+   * @param start The start index of the range to replace (inclusive).
    *
-   * @param end: The end index of the range to replace (exclusive).
+   * @param end The end index of the range to replace (exclusive).
    *
-   * @param value: New source (optional).
+   * @param value New source (optional).
    */
   updateSource(start: number, end: number, value = ''): void {
     this.transact(() => {
@@ -419,6 +435,7 @@ export class YBaseCell<Metadata extends nbformat.IBaseCellMetadata>
       ysource.insert(start, value);
       ysource.delete(start + value.length, end - start);
     });
+    this.dirty = true;
   }
 
   /**
@@ -448,15 +465,21 @@ export class YBaseCell<Metadata extends nbformat.IBaseCellMetadata>
         this._ymetadata.delete('collapsed');
       }
     }, false);
+    this.dirty = true;
   }
 
   /**
-   * Returns all or a single metadata associated with the cell.
+   * Returns all metadata associated with the cell.
    *
-   * @param key The metadata key
    * @returns cell's metadata.
    */
   getMetadata(): Partial<Metadata>;
+  /**
+   * Returns a single metadata value.
+   *
+   * @param key The metadata key
+   * @returns The metadata value for the key.
+   */
   getMetadata(key: string): PartialJSONValue | undefined;
   getMetadata(key?: string): Partial<Metadata> | PartialJSONValue | undefined {
     const metadata = this._ymetadata;
@@ -477,15 +500,17 @@ export class YBaseCell<Metadata extends nbformat.IBaseCellMetadata>
   }
 
   /**
-   * Sets all or a single cell metadata.
+   * Overrides all cell metadata.
    *
-   * If only one argument is provided, it will override all cell metadata.
-   * Otherwise a single key will be set to a new value.
-   *
-   * @param metadata Cell's metadata key or cell's metadata.
-   * @param value Metadata value
+   * @param metadata Cell's metadata.
    */
   setMetadata(metadata: Partial<Metadata>): void;
+  /**
+   * Sets a single cell metadata key.
+   *
+   * @param metadata Cell's metadata key.
+   * @param value Metadata value
+   */
   setMetadata(metadata: string, value: PartialJSONValue): void;
   setMetadata(
     metadata: Partial<Metadata> | string,
@@ -527,6 +552,7 @@ export class YBaseCell<Metadata extends nbformat.IBaseCellMetadata>
           }
         }
       }, false);
+      this.dirty = true;
     } else {
       const clone = JSONExt.deepCopy(metadata) as any;
       if (clone.collapsed != null) {
@@ -541,6 +567,7 @@ export class YBaseCell<Metadata extends nbformat.IBaseCellMetadata>
             this._ymetadata.set(key, value);
           }
         }, false);
+        this.dirty = true;
       }
     }
   }
@@ -564,11 +591,11 @@ export class YBaseCell<Metadata extends nbformat.IBaseCellMetadata>
    * @param f Transaction to execute
    * @param undoable Whether to track the change in the action history or not (default `true`)
    */
-  transact(f: () => void, undoable = true): void {
+  transact(f: () => void, undoable = true, origin: any = null): void {
     !this.notebook || this.notebook.disableDocumentWideUndoRedo
       ? this.ymodel.doc == null
         ? f()
-        : this.ymodel.doc.transact(f, undoable ? this : null)
+        : this.ymodel.doc.transact(f, undoable ? this : origin)
       : this.notebook.transact(f, undoable);
   }
 
@@ -656,8 +683,13 @@ export class YBaseCell<Metadata extends nbformat.IBaseCellMetadata>
   /**
    * Handle a change to the ymodel.
    */
-  private _modelObserver = (events: Y.YEvent<any>[]) => {
-    this._changed.emit(this.getChanges(events));
+  private _modelObserver = (
+    events: Y.YEvent<any>[],
+    transaction: Y.Transaction
+  ) => {
+    if (transaction.origin !== 'silent-change') {
+      this._changed.emit(this.getChanges(events));
+    }
   };
 
   protected _metadataChanged = new Signal<this, IMapChange>(this);
@@ -733,6 +765,10 @@ export class YCodeCell
     return this.ymodel.get('execution_count') || null;
   }
   set execution_count(count: number | null) {
+    this.setExecutionCount(count);
+  }
+
+  setExecutionCount(count: number | null) {
     // Do not use `this.execution_count`. When initializing the
     // cell, we need to set execution_count to `null` if we compare
     // using `this.execution_count` it will return `null` and we will
@@ -740,6 +776,21 @@ export class YCodeCell
     if (this.ymodel.get('execution_count') !== count) {
       this.transact(() => {
         this.ymodel.set('execution_count', count);
+      }, false);
+      this.dirty = true;
+    }
+  }
+
+  /**
+   * The code cell's execution state.
+   */
+  get executionState(): IExecutionState {
+    return this.ymodel.get('execution_state') ?? 'idle';
+  }
+  set executionState(state: IExecutionState) {
+    if (this.ymodel.get('execution_state') !== state) {
+      this.transact(() => {
+        this.ymodel.set('execution_state', state);
       }, false);
     }
   }
@@ -753,17 +804,48 @@ export class YCodeCell
   set outputs(v: Array<nbformat.IOutput>) {
     this.setOutputs(v);
   }
+  get youtputs(): Y.Array<any> {
+    return this._youtputs;
+  }
 
   /**
    * Execution, display, or stream outputs.
    */
   getOutputs(): Array<nbformat.IOutput> {
     return JSONExt.deepCopy(
-      this._youtputs.toArray().filter(
+      this._youtputs.toJSON().filter(
         // Filter out stdin output.
-        el => !(el instanceof Y.Map && el.get('output_type') === 'stdin')
+        el => !(el !==null &&
+        typeof el === 'object' &&
+        Object.hasOwn(el, 'output_type') &&
+        el['output_type'] === 'stdin')
       )
     );
+
+  createOutputs(outputs: Array<nbformat.IOutput>): Array<Y.Map<any>> {
+    const newOutputs: Array<Y.Map<any>> = [];
+    for (const output of JSONExt.deepCopy(outputs)) {
+      let _newOutput1: { [id: string]: any };
+      if (output.output_type === 'stream') {
+        // Set the text field as a Y.Text
+        const { text, ...outputWithoutText } = output;
+        _newOutput1 = outputWithoutText;
+        const newText = new Y.Text();
+        let _text = text instanceof Array ? text.join() : (text as string);
+        newText.insert(0, _text);
+        _newOutput1['text'] = newText;
+      } else {
+        _newOutput1 = output;
+      }
+      const _newOutput2: [string, any][] = [];
+      for (const [key, value] of Object.entries(_newOutput1)) {
+        _newOutput2.push([key, value]);
+      }
+      const newOutput = new Y.Map(_newOutput2);
+      newOutputs.push(newOutput);
+    }
+    return newOutputs;
+>>>>>>> main
   }
 
   /**
@@ -772,30 +854,86 @@ export class YCodeCell
   setOutputs(outputs: Array<nbformat.IOutput>): void {
     this.transact(() => {
       this._youtputs.delete(0, this._youtputs.length);
-      this._youtputs.insert(0, outputs);
+      const newOutputs = this.createOutputs(outputs);
+      this._youtputs.insert(0, newOutputs);
     }, false);
+    this.dirty = true;
+  }
+
+  /**
+   * Remove text from a stream output.
+   */
+  removeStreamOutput(index: number, start: number, origin: any = null): void {
+    this.transact(
+      () => {
+        const output = this._youtputs.get(index);
+        const prevText = output.get('text') as Y.Text;
+        const length = prevText.length - start;
+        prevText.delete(start, length);
+      },
+      false,
+      origin
+    );
+    this.dirty = true;
+  }
+
+  /**
+   * Append text to a stream output.
+   */
+  appendStreamOutput(index: number, text: string, origin: any = null): void {
+    this.transact(
+      () => {
+        const output = this._youtputs.get(index);
+        const prevText = output.get('text') as Y.Text;
+        prevText.insert(prevText.length, text);
+      },
+      false,
+      origin
+    );
+    this.dirty = true;
   }
 
   /**
    * Replace content from `start' to `end` with `outputs`.
    *
-   * @param start: The start index of the range to replace (inclusive).
+   * @param start The start index of the range to replace (inclusive).
    *
-   * @param end: The end index of the range to replace (exclusive).
+   * @param end The end index of the range to replace (exclusive).
    *
-   * @param outputs: New outputs (optional).
+   * @param outputs New outputs (optional).
    */
   updateOutputs(
     start: number,
     end: number,
-    outputs: Array<nbformat.IOutput> = []
+    outputs: Array<nbformat.IOutput> = [],
+    origin: any = null
   ): void {
     const fin =
       end < this._youtputs.length ? end - start : this._youtputs.length - start;
-    this.transact(() => {
-      this._youtputs.delete(start, fin);
-      this._youtputs.insert(start, outputs);
-    }, false);
+    this.transact(
+      () => {
+        this._youtputs.delete(start, fin);
+        const newOutputs = this.createOutputs(outputs);
+        this._youtputs.insert(start, newOutputs);
+      },
+      false,
+      origin
+    );
+    this.dirty = true;
+  }
+
+  /**
+   * Clear all outputs from the cell.
+   */
+  clearOutputs(origin: any = null): void {
+    this.transact(
+      () => {
+        this._youtputs.delete(0, this._youtputs.length);
+      },
+      false,
+      origin
+    );
+    this.dirty = true;
   }
 
   /**
@@ -818,6 +956,19 @@ export class YCodeCell
   protected getChanges(events: Y.YEvent<any>[]): Partial<CellChange> {
     const changes = super.getChanges(events);
 
+    const streamOutputEvent = events.find(
+      // Changes to the 'text' of a cell's stream output can be accessed like so:
+      // ycell['outputs'][output_idx]['text']
+      // This translates to an event path of: ['outputs', output_idx, 'text]
+      event =>
+        event.path.length === 3 &&
+        event.path[0] === 'outputs' &&
+        event.path[2] === 'text'
+    );
+    if (streamOutputEvent) {
+      changes.streamOutputChange = streamOutputEvent.changes.delta as any;
+    }
+
     const outputEvent = events.find(
       event => event.target === this.ymodel.get('outputs')
     );
@@ -837,10 +988,18 @@ export class YCodeCell
       };
     }
 
+    if (modelEvent && modelEvent.keysChanged.has('execution_state')) {
+      const change = modelEvent.changes.keys.get('execution_state');
+      changes.executionStateChange = {
+        oldValue: change!.oldValue,
+        newValue: this.ymodel.get('execution_state')
+      };
+    }
+
     return changes;
   }
 
-  private _youtputs: Y.Array<nbformat.IOutput>;
+  private _youtputs: Y.Array<Y.Map<any>>;
 }
 
 class YAttachmentCell
@@ -869,7 +1028,7 @@ class YAttachmentCell
   /**
    * Sets the cell attachments
    *
-   * @param attachments: The cell attachments.
+   * @param attachments The cell attachments.
    */
   setAttachments(attachments: nbformat.IAttachments | undefined): void {
     this.transact(() => {
@@ -879,6 +1038,7 @@ class YAttachmentCell
         this.ymodel.set('attachments', attachments);
       }
     }, false);
+    this.dirty = true;
   }
 
   /**
@@ -896,7 +1056,7 @@ class YAttachmentCell
 
     if (modelEvent && modelEvent.keysChanged.has('attachments')) {
       const change = modelEvent.changes.keys.get('attachments');
-      changes.executionCountChange = {
+      changes.attachmentsChange = {
         oldValue: change!.oldValue,
         newValue: this.ymodel.get('attachments')
       };

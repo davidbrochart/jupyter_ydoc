@@ -248,6 +248,24 @@ describe('@jupyter/ydoc', () => {
     });
   });
 
+  describe('#dirty', () => {
+    test('should set dirty when cell metadata changes', () => {
+      const notebook = YNotebook.create();
+      const cell = notebook.addCell({ cell_type: 'code' });
+      notebook.dirty = false;
+      expect(notebook.dirty).toBe(false);
+      const metadata = {
+        collapsed: true,
+        editable: false,
+        name: 'cell-name',
+        test: 'foo'
+      };
+      cell.setMetadata(metadata);
+      expect(notebook.dirty).toBe(true);
+      notebook.dispose();
+    });
+  });
+
   describe('#undo', () => {
     test('should undo source change', () => {
       const codeCell = YCodeCell.create();
@@ -332,4 +350,23 @@ describe('@jupyter/ydoc', () => {
       expect(codeCell.getMetadata('collapsed')).toEqual(true);
     });
   });
+});
+
+test('should clear outputs from a code cell', () => {
+  const codeCell = YCodeCell.create();
+  const outputs = [
+    {
+      data: {
+        'text/plain': ['Hello, world!']
+      },
+      metadata: {},
+      output_type: 'execute_result'
+    }
+  ];
+
+  codeCell.setOutputs(outputs);
+  expect(codeCell.getOutputs()).toEqual(outputs);
+
+  codeCell.clearOutputs();
+  expect(codeCell.getOutputs()).toEqual([]);
 });

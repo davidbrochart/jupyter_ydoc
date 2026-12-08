@@ -2,6 +2,7 @@
 // Distributed under the terms of the Modified BSD License.
 
 import type * as nbformat from '@jupyterlab/nbformat';
+import * as Y from 'yjs';
 import { IMapChange, NotebookChange, YNotebook } from '../src';
 
 describe('@jupyter/ydoc', () => {
@@ -14,11 +15,164 @@ describe('@jupyter/ydoc', () => {
   });
 
   describe('YNotebook', () => {
+    describe('#toJSON', () => {
+      test('serializes equivalent notebooks identically regardless of object key insertion order', () => {
+        const content: nbformat.INotebookContent = {
+          nbformat: 4,
+          nbformat_minor: 5,
+          metadata: { custom: { z: 1, a: { y: 2, b: 3 } } },
+          cells: [
+            {
+              id: 'code-cell',
+              cell_type: 'code',
+              source: 'print(1)',
+              metadata: { tags: ['z', 'a'], custom: { z: 1, a: 2 } },
+              execution_count: null,
+              outputs: [
+                {
+                  // eslint-disable-next-line camelcase
+                  output_type: 'display_data',
+                  data: {
+                    'text/plain': ['z', 'a'],
+                    'application/json': { z: 1, a: 2 }
+                  },
+                  metadata: { custom: { z: 1, a: 2 } }
+                }
+              ]
+            },
+            {
+              id: 'markdown-cell',
+              cell_type: 'markdown',
+              source: '![image](attachment:image.png)',
+              metadata: {},
+              attachments: {
+                'image.png': {
+                  'image/png': 'image',
+                  'text/plain': 'description'
+                }
+              }
+            }
+          ]
+        };
+        const reversed = JSON.parse(
+          JSON.stringify(content, (_key, value: unknown) => {
+            if (value && typeof value === 'object' && !Array.isArray(value)) {
+              return Object.entries(value)
+                .reverse()
+                .reduce(
+                  (result, [key, item]) => ({ ...result, [key]: item }),
+                  {}
+                );
+            }
+            return value;
+          })
+        );
+        const first = YNotebook.create({ data: content });
+        const second = YNotebook.create({ data: reversed });
+        try {
+          expect(first.toJSON()).toEqual(content);
+          expect(second.toJSON()).toEqual(content);
+          expect(JSON.stringify(first.toJSON())).toBe(
+            JSON.stringify(second.toJSON())
+          );
+          expect(JSON.stringify(first.source)).toBe(
+            JSON.stringify(second.source)
+          );
+          expect(first.dirty).toBe(false);
+          expect(second.dirty).toBe(false);
+        } finally {
+          first.dispose();
+          second.dispose();
+        }
+      });
+    });
+
     describe('#constructor', () => {
       test('should create a notebook without arguments', () => {
         const notebook = YNotebook.create();
         expect(notebook.cells.length).toBe(0);
+        expect(notebook.dirty).toBe(false);
         notebook.dispose();
+      });
+    });
+
+    describe('state notifications after peer synchronization', () => {
+      test('exposes complete notebook content when saved state arrives before cells', () => {
+        const saved = YNotebook.create({
+          data: {
+            cells: [
+              {
+                id: 'first-cell',
+                cell_type: 'code',
+                source: 'print(1)',
+                metadata: {},
+                outputs: [],
+                execution_count: null
+              }
+            ],
+            metadata: { kernelspec: { name: 'python', display_name: 'Python' } }
+          }
+        });
+        saved.setState('hash', 'saved-hash');
+        saved.setState('dirty', false);
+        const joining = new YNotebook();
+        const snapshots: unknown[] = [];
+        joining.changed.connect((_, change) => {
+          if (change.stateChange?.some(value => value.name === 'hash')) {
+            snapshots.push(joining.source);
+          }
+        });
+        Y.applyUpdate(joining.ydoc, Y.encodeStateAsUpdate(saved.ydoc));
+        // No timer or microtask: state listeners must see a consistent model
+        // during the synchronous update itself.
+        expect(snapshots).toEqual([saved.source]);
+        joining.dispose();
+        saved.dispose();
+      });
+
+      test('keeps content consistent for subsequent cell replacement and state updates', () => {
+        const saved = YNotebook.create({
+          data: {
+            cells: [
+              {
+                id: 'first',
+                cell_type: 'code',
+                source: '',
+                metadata: {},
+                outputs: [],
+                execution_count: null
+              }
+            ]
+          }
+        });
+        const joining = new YNotebook();
+        Y.applyUpdate(joining.ydoc, Y.encodeStateAsUpdate(saved.ydoc));
+        const snapshots: unknown[] = [];
+        joining.changed.connect((_, change) => {
+          if (change.stateChange?.some(value => value.name === 'hash'))
+            snapshots.push(joining.source);
+        });
+        saved.transact(() => {
+          saved.source = {
+            nbformat: 4,
+            nbformat_minor: 5,
+            metadata: { title: 'updated notebook' },
+            cells: [
+              {
+                id: 'replacement',
+                cell_type: 'markdown',
+                source: 'changed',
+                metadata: {}
+              }
+            ]
+          };
+          saved.setState('hash', 'new-saved-hash');
+          saved.setState('dirty', false);
+        });
+        Y.applyUpdate(joining.ydoc, Y.encodeStateAsUpdate(saved.ydoc));
+        expect(snapshots).toEqual([saved.source]);
+        joining.dispose();
+        saved.dispose();
       });
     });
 
@@ -40,6 +194,7 @@ describe('@jupyter/ydoc', () => {
         });
         expect(notebook.cells).toHaveLength(1);
         expect(notebook.cells[0].toJSON()).toEqual(cell);
+        expect(notebook.dirty).toBe(false);
         notebook.dispose();
       });
 
@@ -62,6 +217,7 @@ describe('@jupyter/ydoc', () => {
         expect(notebook.nbformat).toEqual(1);
         expect(notebook.nbformat_minor).toEqual(0);
         expect(notebook.metadata).toEqual(metadata);
+        expect(notebook.dirty).toBe(false);
         notebook.dispose();
       });
     });
@@ -92,6 +248,7 @@ describe('@jupyter/ydoc', () => {
         notebook.setMetadata(metadata);
 
         expect(notebook.metadata).toEqual(metadata);
+        expect(notebook.dirty).toBe(true);
         notebook.dispose();
       });
 
@@ -173,12 +330,15 @@ describe('@jupyter/ydoc', () => {
           display_name: 'python',
           name: 'python'
         };
+        expect(notebook.dirty).toBe(false);
         notebook.setMetadata(metadata);
         {
           const metadata = notebook.getMetadata();
           expect(metadata.kernelspec!.name).toBe('python');
           expect(metadata.orig_nbformat).toBe(1);
         }
+        expect(notebook.dirty).toBe(true);
+        notebook.dirty = false;
         notebook.updateMetadata({
           orig_nbformat: 2
         });
@@ -187,6 +347,7 @@ describe('@jupyter/ydoc', () => {
           expect(metadata.kernelspec!.name).toBe('python');
           expect(metadata.orig_nbformat).toBe(2);
         }
+        expect(notebook.dirty).toBe(true);
         notebook.dispose();
       });
 
@@ -351,22 +512,37 @@ describe('@jupyter/ydoc', () => {
     describe('#insertCell', () => {
       test('should insert a cell', () => {
         const notebook = YNotebook.create();
+        expect(notebook.dirty).toBe(false);
         notebook.insertCell(0, { cell_type: 'code' });
         expect(notebook.cells.length).toBe(1);
+        expect(notebook.dirty).toBe(true);
         notebook.dispose();
       });
       test('should set cell source', () => {
         const notebook = YNotebook.create();
+        expect(notebook.dirty).toBe(false);
         const codeCell = notebook.insertCell(0, { cell_type: 'code' });
+        expect(notebook.dirty).toBe(true);
+        notebook.dirty = false;
+        expect(notebook.dirty).toBe(false);
         codeCell.setSource('test');
+        expect(notebook.dirty).toBe(true);
         expect(notebook.cells[0].getSource()).toBe('test');
         notebook.dispose();
       });
       test('should update source', () => {
         const notebook = YNotebook.create();
+        expect(notebook.dirty).toBe(false);
         const codeCell = notebook.insertCell(0, { cell_type: 'code' });
+        expect(notebook.dirty).toBe(true);
+        notebook.dirty = false;
+        expect(notebook.dirty).toBe(false);
         codeCell.setSource('test');
+        expect(notebook.dirty).toBe(true);
+        notebook.dirty = false;
+        expect(notebook.dirty).toBe(false);
         codeCell.updateSource(0, 0, 'hello');
+        expect(notebook.dirty).toBe(true);
         expect(codeCell.getSource()).toBe('hellotest');
         notebook.dispose();
       });
@@ -379,8 +555,15 @@ describe('@jupyter/ydoc', () => {
         });
         const codeCell = notebook.insertCell(0, { cell_type: 'code' });
 
-        expect(changes).toHaveLength(1);
-        expect(changes[0].cellsChange).toEqual([
+        expect(changes).toHaveLength(2);
+        expect(changes[0].stateChange).toEqual([
+          {
+            name: 'dirty',
+            oldValue: false,
+            newValue: true
+          }
+        ]);
+        expect(changes[1].cellsChange).toEqual([
           {
             insert: [codeCell]
           }
@@ -493,6 +676,28 @@ describe('@jupyter/ydoc', () => {
 
     describe('#undo', () => {
       describe('globally', () => {
+        test('should set dirty after undoing a change', () => {
+          const notebook = YNotebook.create();
+          expect(notebook.dirty).toBe(false);
+          notebook.addCell({ cell_type: 'code' });
+          expect(notebook.dirty).toBe(true);
+          notebook.dirty = false;
+          expect(notebook.dirty).toBe(false);
+
+          notebook.undo();
+
+          expect(notebook.dirty).toBe(true);
+        });
+
+        test('should not set dirty after undoing no change', () => {
+          const notebook = YNotebook.create();
+          expect(notebook.dirty).toBe(false);
+
+          notebook.undo();
+
+          expect(notebook.dirty).toBe(false);
+        });
+
         test('should undo cell addition', () => {
           const notebook = YNotebook.create();
           notebook.addCell({ cell_type: 'code' });

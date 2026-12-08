@@ -11,8 +11,8 @@ jobs:
     name: pre-commit
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
       - uses: pre-commit/action@v3.0.1
         with:
           extra_args: --all-files --hook-stage=manual
@@ -28,43 +28,39 @@ jobs:
           echo "    pre-commit run --all-files --hook-stage=manual"
 
   test:
-    name: Run tests on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
+    name: Run tests on ${{ matrix.os }} py${{ matrix.python-version }}
+    runs-on: ${{ matrix.os }}-latest
     timeout-minutes: 10
 
     strategy:
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu, windows, macos]
+        python-version: [ '3.11', '3.12', '3.13', '3.14', '3.15' ]
     defaults:
       run:
         shell: bash -l {0}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
-      - name: Install Miniconda
-        uses: conda-incubator/setup-miniconda@v3
+        uses: actions/checkout@v7
+      - name: Install mamba
+        uses: mamba-org/setup-micromamba@v3
         with:
-          miniforge-variant: Mambaforge
-          miniforge-version: latest
-          python-version: "3.11"
-
+          environment-name: jupyter_ydoc
       - name: Install dependencies
         run: |
-          mamba install pip nodejs=18
-          pip install ".[test]"
-
+          micromamba install python=${{ matrix.python-version }} pip nodejs=18
+          python -m pip install --upgrade pip
+          pip install . --group test
       - name: Build JavaScript assets
         working-directory: javascript
         run: |
           yarn
           yarn build
-
       - name: Linter check
         if: ${{ !contains(matrix.os, 'windows') }}
         working-directory: javascript
         run: |
           yarn lint:check
-
       - name: Integrity check
         if: ${{ !contains(matrix.os, 'windows') }}
         working-directory: javascript
@@ -76,13 +72,21 @@ jobs:
             echo "Integrity test failed; please run locally 'yarn integrity' and commit the changes"
             exit 1
           fi
-
       - name: Run JS tests
         working-directory: javascript
         run: |
           yarn build:test
           yarn test:cov
-
+      - name: Check Python types
+        if: ${{ matrix.os == 'ubuntu' }}
+        run: |
+          mypy jupyter_ydoc
       - name: Run Python tests
+        if: ${{ !((matrix.python-version == '3.15') && (matrix.os == 'ubuntu')) }}
         run: |
           python -m pytest -v
+      - name: Run Python code coverage
+        if: ${{ (matrix.python-version == '3.15') && (matrix.os == 'ubuntu') }}
+        run: |
+          coverage run -m pytest -v
+          coverage report --show-missing

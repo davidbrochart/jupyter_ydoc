@@ -1,10 +1,13 @@
 # Copyright (c) Jupyter Development Team.
 # Distributed under the terms of the Modified BSD License.
 
+import asyncio
 from abc import ABC, abstractmethod
-from typing import Any, Callable, Dict, Optional
+from collections.abc import Callable
+from typing import Any
 
-from pycrdt import Doc, Map, Subscription
+import anyio
+from pycrdt import Awareness, Doc, Map, Subscription, UndoManager
 
 
 class YBaseDoc(ABC):
@@ -15,19 +18,30 @@ class YBaseDoc(ABC):
     subscribe to changes in the document.
     """
 
-    def __init__(self, ydoc: Optional[Doc] = None):
+    _ydoc: Doc
+    _ystate: Map
+    _subscriptions: dict[Any, Subscription]
+    _undo_manager: UndoManager
+
+    def __init__(self, ydoc: Doc | None = None, awareness: Awareness | None = None):
         """
         Constructs a YBaseDoc.
 
         :param ydoc: The :class:`pycrdt.Doc` that will hold the data of the document, if provided.
         :type ydoc: :class:`pycrdt.Doc`, optional.
+        :param awareness: The :class:`pycrdt.Awareness` that shares non persistent data
+                          between clients.
+        :type awareness: :class:`pycrdt.Awareness`, optional.
         """
         if ydoc is None:
             self._ydoc = Doc()
         else:
             self._ydoc = ydoc
+        self.awareness = awareness
+
         self._ystate = self._ydoc.get("state", type=Map)
-        self._subscriptions: Dict[Any, Subscription] = {}
+        self._subscriptions = {}
+        self._undo_manager = UndoManager(capture_timeout_millis=0)
 
     @property
     @abstractmethod
@@ -38,6 +52,16 @@ class YBaseDoc(ABC):
         :return: Document's version.
         :rtype: str
         """
+
+    @property
+    def undo_manager(self) -> UndoManager:
+        """
+        A :class:`pycrdt.UndoManager` for the document.
+
+        :return: The document's undo manager.
+        :rtype: :class:`pycrdt.UndoManager`
+        """
+        return self._undo_manager
 
     @property
     def ystate(self) -> Map:
@@ -80,7 +104,7 @@ class YBaseDoc(ABC):
         return self.set(value)
 
     @property
-    def dirty(self) -> Optional[bool]:
+    def dirty(self) -> bool | None:
         """
         Returns whether the document is dirty.
 
@@ -100,7 +124,27 @@ class YBaseDoc(ABC):
         self._ystate["dirty"] = value
 
     @property
-    def path(self) -> Optional[str]:
+    def hash(self) -> str | None:
+        """
+        Returns the document hash as computed by contents manager.
+
+        :return: The document hash.
+        :rtype: Optional[str]
+        """
+        return self._ystate.get("hash")
+
+    @hash.setter
+    def hash(self, value: str) -> None:
+        """
+        Sets the document hash.
+
+        :param value: The document hash.
+        :type value: str
+        """
+        self._ystate["hash"] = value
+
+    @property
+    def path(self) -> str | None:
         """
         Returns document's path.
 
@@ -136,6 +180,45 @@ class YBaseDoc(ABC):
         :param value: The content of the document.
         :type value: Any
         """
+
+    async def aget(self) -> Any:
+        """
+        Returns the content of the document, yielding to the event loop often enough
+        to not block it for too long.
+
+        :return: Document's content.
+        :rtype: Any
+        """
+        await anyio.lowlevel.checkpoint()
+        return self.get()
+
+    async def aset(self, value: Any) -> None:
+        """
+        Sets the content of the document, yielding to the event loop often enough
+        to not block it for too long.
+
+        :param value: The content of the document.
+        :type value: Any
+        """
+        await anyio.lowlevel.checkpoint()
+        self.set(value)
+
+    async def aset_progressively(
+        self,
+        value: Any,
+        initialized: anyio.Event | asyncio.Event | None = None,
+        finish: anyio.Event | asyncio.Event | None = None,
+        **kwargs: Any,
+    ) -> None:
+        """
+        Sets the content of the document progressively, if supported by the document.
+
+        The default implementation falls back to `aset`, so document types without
+        custom progressive behavior still support the generic API.
+        """
+        await self.aset(value)
+        if initialized is not None:
+            initialized.set()
 
     @abstractmethod
     def observe(self, callback: Callable[[str, Any], None]) -> None:

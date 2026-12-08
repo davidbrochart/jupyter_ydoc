@@ -9,18 +9,18 @@ build-backend = "hatchling.build"
 name = "jupyter-ydoc"
 dynamic = ["version"]
 description = "Document structures for collaborative editing using Ypy"
-requires-python = ">=3.8"
+requires-python = ">=3.11"
 keywords = ["jupyter", "pycrdt", "yjs"]
 dependencies = [
-    "importlib_metadata >=3.6; python_version<'3.10'",
-    "pycrdt >=0.8.16,<0.9.0",
+    "anyio >=4.12.1,<5.0.0",
+    "pycrdt >=0.14.0,<0.15.0",
 ]
 
 [[project.authors]]
 name = "Jupyter Development Team"
 email = "jupyter@googlegroups.com"
 
-[project.optional-dependencies]
+[dependency-groups]
 dev = [
     "click",
     "jupyter_releaser",
@@ -29,11 +29,15 @@ dev = [
 test = [
     "pre-commit",
     "pytest",
-    "pytest-asyncio",
-    "websockets >=10.0",
-    "pycrdt-websocket >=0.12.6,<0.13.0",
+    "pytest-timeout",
+    "httpx-ws >=0.5.2",
+    "hypercorn >=0.16.0",
+    "pycrdt-websocket >=0.16.3,<0.17.0",
+    "coverage",
+    "mypy",
 ]
 docs = [
+    "jupyter-builder",
     "sphinx",
     "myst-parser",
     "pydata-sphinx-theme"

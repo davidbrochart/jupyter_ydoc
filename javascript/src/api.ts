@@ -22,6 +22,8 @@ import type {
 } from '@lumino/coreutils';
 import type { IObservableDisposable } from '@lumino/disposable';
 import type { ISignal } from '@lumino/signaling';
+import * as Y from 'yjs';
+import { IAwareness } from './awareness.js';
 
 /**
  * Changes on Sequence-like data are expressed as Quill-inspired deltas.
@@ -47,13 +49,17 @@ export type MapChanges = Map<
 export interface ISharedBase extends IObservableDisposable {
   /**
    * Undo an operation.
+   *
+   * @returns Whether a change was made.
    */
-  undo(): void;
+  undo(): boolean;
 
   /**
    * Redo an operation.
+   *
+   * @returns Whether a change was made.
    */
-  redo(): void;
+  redo(): boolean;
 
   /**
    * Whether the object can redo changes.
@@ -77,14 +83,14 @@ export interface ISharedBase extends IObservableDisposable {
    * @param f Transaction to execute
    * @param undoable Whether to track the change in the action history or not (default `true`)
    */
-  transact(f: () => void, undoable?: boolean): void;
+  transact(f: () => void, undoable?: boolean, origin?: any): void;
 }
 
 /**
  * Implement an API for Context information on the shared information.
  * This is used by, for example, docregistry to share the file-path of the edited content.
  */
-export interface ISharedDocument extends ISharedBase {
+interface ISharedDocumentNoSource extends ISharedBase {
   /**
    * Document version
    */
@@ -94,6 +100,16 @@ export interface ISharedDocument extends ISharedBase {
    * Document state
    */
   readonly state: JSONObject;
+
+  /**
+   * Document dirty state
+   */
+  dirty: boolean;
+
+  /**
+   * Document awareness
+   */
+  readonly awareness: IAwareness;
 
   /**
    * Get the value for a state attribute
@@ -114,6 +130,26 @@ export interface ISharedDocument extends ISharedBase {
    * The changed signal.
    */
   readonly changed: ISignal<this, DocumentChange>;
+}
+
+/**
+ * Implement an API for Context information on the shared information.
+ * This is used by, for example, docregistry to share the file-path of the edited content.
+ */
+export interface ISharedDocument extends ISharedDocumentNoSource {
+  /**
+   * Get the document source.
+   *
+   * @returns Source.
+   */
+  getSource(): string | JSONValue;
+
+  /**
+   * Set the document source.
+   *
+   * @param value New source.
+   */
+  setSource(value: string | JSONValue): void;
 }
 
 /**
@@ -147,9 +183,9 @@ export interface ISharedText extends ISharedBase {
   /**
    * Replace content from `start` to `end` with `value`.
    *
-   * @param start: The start index of the range to replace (inclusive).
-   * @param end: The end index of the range to replace (exclusive).
-   * @param value: New source (optional).
+   * @param start The start index of the range to replace (inclusive).
+   * @param end The end index of the range to replace (exclusive).
+   * @param value New source (optional).
    */
   updateSource(start: number, end: number, value?: string): void;
 }
@@ -157,7 +193,7 @@ export interface ISharedText extends ISharedBase {
 /**
  * Text/Markdown/Code files are represented as ISharedFile
  */
-export interface ISharedFile extends ISharedDocument, ISharedText {
+export interface ISharedFile extends ISharedDocumentNoSource, ISharedText {
   /**
    * The changed signal.
    */
@@ -244,7 +280,7 @@ export interface ISharedNotebook extends ISharedDocument {
   /**
    * Updates the metadata associated with the notebook.
    *
-   * @param value: Metadata's attribute to update.
+   * @param value Metadata's attribute to update.
    */
   updateMetadata(value: Partial<nbformat.INotebookMetadata>): void;
 
@@ -260,7 +296,7 @@ export interface ISharedNotebook extends ISharedDocument {
   /**
    * Get a shared cell by index.
    *
-   * @param index: Cell's position.
+   * @param index Cell's position.
    *
    * @returns The requested shared cell.
    */
@@ -289,33 +325,33 @@ export interface ISharedNotebook extends ISharedDocument {
   /**
    * Move a cell.
    *
-   * @param fromIndex: Index of the cell to move.
-   * @param toIndex: New position of the cell.
+   * @param fromIndex Index of the cell to move.
+   * @param toIndex New position of the cell.
    */
   moveCell(fromIndex: number, toIndex: number): void;
 
   /**
    * Move cells.
    *
-   * @param fromIndex: Index of the first cells to move.
-   * @param toIndex: New position of the first cell (in the current array).
-   * @param n: Number of cells to move (default 1)
+   * @param fromIndex Index of the first cells to move.
+   * @param toIndex New position of the first cell (in the current array).
+   * @param n Number of cells to move (default 1)
    */
   moveCells(fromIndex: number, toIndex: number, n?: number): void;
 
   /**
    * Remove a cell.
    *
-   * @param index: Index of the cell to remove.
+   * @param index Index of the cell to remove.
    */
   deleteCell(index: number): void;
 
   /**
    * Remove a range of cells.
    *
-   * @param from: The start index of the range to remove (inclusive).
+   * @param from The start index of the range to remove (inclusive).
    *
-   * @param to: The end index of the range to remove (exclusive).
+   * @param to The end index of the range to remove (exclusive).
    */
   deleteCellRange(from: number, to: number): void;
 
@@ -444,6 +480,11 @@ export interface ISharedBaseCell<
   readonly notebook: ISharedNotebook | null;
 
   /**
+   * The dirty state of the notebook that the cell belongs to, if any.
+   */
+  dirty: boolean;
+
+  /**
    * Get Cell id.
    *
    * @returns Cell id.
@@ -493,6 +534,8 @@ export interface ISharedBaseCell<
   toJSON(): nbformat.IBaseCell;
 }
 
+export type IExecutionState = 'running' | 'idle';
+
 /**
  * Implements an API for nbformat.ICodeCell.
  */
@@ -507,6 +550,11 @@ export interface ISharedCodeCell
    * The code cell's prompt number. Will be null if the cell has not been run.
    */
   execution_count: nbformat.ExecutionCount;
+
+  /**
+   * The code cell's execution state.
+   */
+  executionState: IExecutionState;
 
   /**
    * Cell outputs
@@ -526,17 +574,22 @@ export interface ISharedCodeCell
   /**
    * Replace content from `start' to `end` with `outputs`.
    *
-   * @param start: The start index of the range to replace (inclusive).
+   * @param start The start index of the range to replace (inclusive).
    *
-   * @param end: The end index of the range to replace (exclusive).
+   * @param end The end index of the range to replace (exclusive).
    *
-   * @param outputs: New outputs (optional).
+   * @param outputs New outputs (optional).
    */
   updateOutputs(
     start: number,
     end: number,
     outputs: Array<nbformat.IOutput>
   ): void;
+
+  /**
+   * Clear all outputs from the cell.
+   */
+  clearOutputs(origin: any): void;
 
   /**
    * Serialize the model to JSON.
@@ -564,7 +617,7 @@ export interface ISharedAttachmentsCell
   /**
    * Sets the cell attachments
    *
-   * @param attachments: The cell attachments.
+   * @param attachments The cell attachments.
    */
   setAttachments(attachments: nbformat.IAttachments | undefined): void;
 }
@@ -737,13 +790,24 @@ export type CellChange = SourceChange & {
   /**
    * Cell output changes
    */
-  outputsChange?: Delta<nbformat.IOutput[]>;
+  outputsChange?: Delta<Y.Map<any>>;
+  /**
+   * Cell stream output text changes
+   */
+  streamOutputChange?: Delta<Y.Text>;
   /**
    * Cell execution count change
    */
   executionCountChange?: {
     oldValue?: number;
     newValue?: number;
+  };
+  /**
+   * Cell execution state change
+   */
+  executionStateChange?: {
+    oldValue?: IExecutionState;
+    newValue?: IExecutionState;
   };
   /**
    * Cell metadata change

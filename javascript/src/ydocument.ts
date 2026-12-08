@@ -28,6 +28,7 @@ export abstract class YDocument<T extends DocumentChange>
     this._awareness = new Awareness(this._ydoc);
 
     this._ystate.observe(this.onStateChanged);
+    this._ydoc.on('afterTransaction', this._emitStateChanges);
   }
 
   /**
@@ -92,6 +93,24 @@ export abstract class YDocument<T extends DocumentChange>
   }
 
   /**
+   * Document dirty state
+   */
+  get dirty(): boolean {
+    return this.ystate.get('dirty') === true;
+  }
+
+  /**
+   * Set the document dirty state
+   *
+   * @param value The dirty state to set
+   */
+  set dirty(value: boolean) {
+    this.transact(() => {
+      this.setState('dirty', value);
+    }, false); // This change is not be undoable.
+  }
+
+  /**
    * Whether the object can undo changes.
    */
   canUndo(): boolean {
@@ -114,6 +133,8 @@ export abstract class YDocument<T extends DocumentChange>
     }
     this._isDisposed = true;
     this.ystate.unobserve(this.onStateChanged);
+    this._ydoc.off('afterTransaction', this._emitStateChanges);
+    this._pendingStateChanges.clear();
     this.awareness.destroy();
     this.undoManager.destroy();
     this.ydoc.destroy();
@@ -146,17 +167,57 @@ export abstract class YDocument<T extends DocumentChange>
   }
 
   /**
+   * Get the document source
+   *
+   * @returns The source
+   */
+  get source(): JSONValue | string {
+    return this.getSource();
+  }
+
+  /**
+   * Set the document source
+   *
+   * @param value The source to set
+   */
+  set source(value: JSONValue | string) {
+    this.setSource(value);
+  }
+
+  /**
+   * Get the document source
+   *
+   * @returns The source
+   */
+  abstract getSource(): JSONValue | string;
+
+  /**
+   * Set the document source
+   *
+   * @param value The source to set
+   */
+  abstract setSource(value: JSONValue | string): void;
+
+  /**
    * Undo an operation.
    */
-  undo(): void {
-    this.undoManager.undo();
+  undo(): boolean {
+    const undone = !!this.undoManager.undo();
+    if (undone) {
+      this.dirty = true;
+    }
+    return undone;
   }
 
   /**
    * Redo an operation.
    */
-  redo(): void {
-    this.undoManager.redo();
+  redo(): boolean {
+    const redone = !!this.undoManager.redo();
+    if (redone) {
+      this.dirty = true;
+    }
+    return redone;
   }
 
   /**
@@ -170,8 +231,8 @@ export abstract class YDocument<T extends DocumentChange>
    * Perform a transaction. While the function f is called, all changes to the shared
    * document are bundled into a single event.
    */
-  transact(f: () => void, undoable = true): void {
-    this.ydoc.transact(f, undoable ? this : null);
+  transact(f: () => void, undoable = true, origin: any = null): void {
+    this.ydoc.transact(f, undoable ? this : origin);
   }
 
   /**
@@ -190,8 +251,21 @@ export abstract class YDocument<T extends DocumentChange>
       }
     });
 
-    this._changed.emit({ stateChange } as any);
+    // Other type observers may still need to update cached model data, such
+    // as YNotebook.cells. Keep the transaction's state values, but notify
+    // consumers only after all of its type observers have run.
+    this._pendingStateChanges.set(event.transaction, stateChange);
   };
+
+  private _emitStateChanges = (transaction: Y.Transaction): void => {
+    const stateChange = this._pendingStateChanges.get(transaction);
+    this._pendingStateChanges.delete(transaction);
+    if (stateChange && !this.isDisposed) {
+      this._changed.emit({ stateChange } as any);
+    }
+  };
+
+  private _pendingStateChanges = new Map<Y.Transaction, StateChange<any>[]>();
 
   protected _changed = new Signal<this, T>(this);
   private _ydoc: Y.Doc;

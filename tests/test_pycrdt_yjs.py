@@ -5,15 +5,16 @@ import json
 from pathlib import Path
 
 import pytest
-from anyio import Event, create_task_group, move_on_after
-from pycrdt import Doc, Map
-from pycrdt_websocket import WebsocketProvider
-from websockets import connect
+from anyio import Event, create_task_group, fail_after, move_on_after, sleep
+from httpx_ws import aconnect_ws
+from pycrdt import Doc, Map, Provider
+from utils import Websocket
 
 from jupyter_ydoc import YNotebook
 from jupyter_ydoc.utils import cast_all
 
 files_dir = Path(__file__).parent / "files"
+pytestmark = pytest.mark.anyio
 
 
 def stringify_source(nb: dict) -> dict:
@@ -58,13 +59,15 @@ class YTest:
         return cast_all(self.ytest["source"], float, int)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("yjs_client", "0", indirect=True)
 async def test_ypy_yjs_0(yws_server, yjs_client):
+    port, _ = yws_server
     ydoc = Doc()
     ynotebook = YNotebook(ydoc)
-    async with connect("ws://localhost:1234/my-roomname") as websocket, WebsocketProvider(
-        ydoc, websocket
+    room_name = "my-roomname"
+    async with (
+        aconnect_ws(f"http://localhost:{port}/{room_name}") as websocket,
+        Provider(ydoc, Websocket(websocket, room_name)),
     ):
         nb = stringify_source(json.loads((files_dir / "nb0.ipynb").read_text()))
         ynotebook.source = nb
@@ -72,6 +75,28 @@ async def test_ypy_yjs_0(yws_server, yjs_client):
         ytest.run_clock()
         await ytest.clock_run()
         assert ytest.source == nb
+
+
+@pytest.mark.parametrize("yjs_client", "1", indirect=True)
+async def test_ypy_yjs_1(yws_server, yjs_client):
+    port, _ = yws_server
+    ydoc = Doc()
+    ynotebook = YNotebook(ydoc)
+    nb = stringify_source(json.loads((files_dir / "nb1.ipynb").read_text()))
+    ynotebook.source = nb
+    room_name = "my-roomname"
+    async with (
+        aconnect_ws(f"http://localhost:{port}/{room_name}") as websocket,
+        Provider(ydoc, Websocket(websocket, room_name)),
+    ):
+        output_text = ynotebook.ycells[0]["outputs"][0]["text"]
+        assert output_text.to_py() == "Hello,"
+
+        with fail_after(10):
+            while True:
+                await sleep(0.1)
+                if output_text.to_py() == "Hello, World!":
+                    break
 
 
 def test_plotly_renderer():

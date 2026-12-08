@@ -4,7 +4,7 @@
 |----------------------------------------------------------------------------*/
 
 import type * as nbformat from '@jupyterlab/nbformat';
-import { JSONExt, PartialJSONValue } from '@lumino/coreutils';
+import { JSONExt, JSONValue, PartialJSONValue } from '@lumino/coreutils';
 import { ISignal, Signal } from '@lumino/signaling';
 import * as Y from 'yjs';
 import type {
@@ -69,7 +69,7 @@ export class YNotebook
   /**
    * Document version
    */
-  readonly version: string = '1.0.0';
+  readonly version: string = '2.0.0';
 
   /**
    * Creates a standalone YNotebook
@@ -89,7 +89,7 @@ export class YNotebook
       metadata: options.data?.metadata ?? {}
     };
 
-    ynotebook.fromJSON(data);
+    ynotebook.setSource(data as JSONValue);
     return ynotebook;
   }
 
@@ -168,7 +168,7 @@ export class YNotebook
   /**
    * Get a shared cell by index.
    *
-   * @param index: Cell's position.
+   * @param index Cell's position.
    *
    * @returns The requested shared cell.
    */
@@ -190,8 +190,8 @@ export class YNotebook
   /**
    * Insert a shared cell into a specific position.
    *
-   * @param index: Cell's position.
-   * @param cell: Cell to insert.
+   * @param index Cell's position.
+   * @param cell Cell to insert.
    *
    * @returns The inserted cell.
    */
@@ -205,8 +205,8 @@ export class YNotebook
   /**
    * Insert a list of shared cells into a specific position.
    *
-   * @param index: Position to insert the cells.
-   * @param cells: Array of shared cells to insert.
+   * @param index Position to insert the cells.
+   * @param cells Array of shared cells to insert.
    *
    * @returns The inserted cells.
    */
@@ -227,9 +227,7 @@ export class YNotebook
       );
     });
 
-    yCells.forEach(c => {
-      c.setUndoManager();
-    });
+    this.dirty = true;
 
     return yCells;
   }
@@ -237,8 +235,8 @@ export class YNotebook
   /**
    * Move a cell.
    *
-   * @param fromIndex: Index of the cell to move.
-   * @param toIndex: New position of the cell.
+   * @param fromIndex Index of the cell to move.
+   * @param toIndex New position of the cell.
    */
   moveCell(fromIndex: number, toIndex: number): void {
     this.moveCells(fromIndex, toIndex);
@@ -247,9 +245,9 @@ export class YNotebook
   /**
    * Move cells.
    *
-   * @param fromIndex: Index of the first cells to move.
-   * @param toIndex: New position of the first cell (in the current array).
-   * @param n: Number of cells to move (default 1)
+   * @param fromIndex Index of the first cells to move.
+   * @param toIndex New position of the first cell (in the current array).
+   * @param n Number of cells to move (default 1)
    */
   moveCells(fromIndex: number, toIndex: number, n = 1): void {
     // FIXME we need to use yjs move feature to preserve undo history
@@ -263,12 +261,14 @@ export class YNotebook
         clones.map(clone => createCell(clone, this).ymodel)
       );
     });
+
+    this.dirty = true;
   }
 
   /**
    * Remove a cell.
    *
-   * @param index: Index of the cell to remove.
+   * @param index Index of the cell to remove.
    */
   deleteCell(index: number): void {
     this.deleteCellRange(index, index + 1);
@@ -277,14 +277,15 @@ export class YNotebook
   /**
    * Remove a range of cells.
    *
-   * @param from: The start index of the range to remove (inclusive).
-   * @param to: The end index of the range to remove (exclusive).
+   * @param from The start index of the range to remove (inclusive).
+   * @param to The end index of the range to remove (exclusive).
    */
   deleteCellRange(from: number, to: number): void {
     // Cells will be removed from the mapping in the model event listener.
     this.transact(() => {
       this._ycells.delete(from, to - from);
     });
+    this.dirty = true;
   }
 
   /**
@@ -303,15 +304,17 @@ export class YNotebook
   }
 
   /**
-   * Returns some metadata associated with the notebook.
+   * Returns all metadata associated with the notebook.
    *
-   * If no `key` is provided, it will return all metadata.
-   * Else it will return the value for that key.
-   *
-   * @param key Key to get from the metadata
    * @returns Notebook's metadata.
    */
   getMetadata(): nbformat.INotebookMetadata;
+  /**
+   * Returns a single metadata value.
+   *
+   * @param key Key to get from the metadata
+   * @returns The metadata value for the key.
+   */
   getMetadata(key: string): PartialJSONValue | undefined;
   getMetadata(
     key?: string
@@ -334,15 +337,17 @@ export class YNotebook
   }
 
   /**
-   * Sets some metadata associated with the notebook.
+   * Overrides all notebook metadata.
    *
-   * If only one argument is provided, it will override all notebook metadata.
-   * Otherwise a single key will be set to a new value.
-   *
-   * @param metadata All Notebook's metadata or the key to set.
-   * @param value New metadata value
+   * @param metadata All Notebook's metadata.
    */
   setMetadata(metadata: nbformat.INotebookMetadata): void;
+  /**
+   * Sets a single notebook metadata key.
+   *
+   * @param metadata The key to set.
+   * @param value New metadata value
+   */
   setMetadata(metadata: string, value: PartialJSONValue): void;
   setMetadata(
     metadata: nbformat.INotebookMetadata | string,
@@ -378,6 +383,8 @@ export class YNotebook
             ymetadata.set(key, value);
           }
         });
+
+        this.dirty = true;
       }
     }
   }
@@ -385,7 +392,7 @@ export class YNotebook
   /**
    * Updates the metadata associated with the notebook.
    *
-   * @param value: Metadata's attribute to update.
+   * @param value Metadata's attribute to update.
    */
   updateMetadata(value: Partial<nbformat.INotebookMetadata>): void {
     // TODO: Maybe modify only attributes instead of replacing the whole metadata?
@@ -402,6 +409,27 @@ export class YNotebook
         ymetadata.set(key, value);
       }
     });
+
+    this.dirty = true;
+  }
+
+  /**
+   * Get the notebook source
+   *
+   * @returns The notebook
+   */
+  getSource(): JSONValue {
+    return this.toJSON() as JSONValue;
+  }
+
+  /**
+   * Set the notebook source
+   *
+   * @param value The notebook
+   */
+  setSource(value: JSONValue): void {
+    this.fromJSON(value as nbformat.INotebookContent);
+    this.dirty = false;
   }
 
   /**
@@ -442,13 +470,13 @@ export class YNotebook
   }
 
   /**
-   * Serialize the model to JSON.
+   * Serialize the model to JSON with deterministic object key ordering.
    */
   toJSON(): nbformat.INotebookContent {
     // strip cell ids if we have notebook format 4.0-4.4
     const pruneCellId = this.nbformat === 4 && this.nbformat_minor <= 4;
 
-    return {
+    return sortKeys({
       metadata: this.metadata,
       nbformat_minor: this.nbformat_minor,
       nbformat: this.nbformat,
@@ -459,7 +487,7 @@ export class YNotebook
         }
         return raw;
       })
-    };
+    });
   }
 
   /**
@@ -574,7 +602,6 @@ export class YNotebook
       const type = (item.content as Y.ContentType).type as Y.Map<any>;
       if (!this._ycellMapping.has(type)) {
         const c = createCellModelFromSharedType(type, { notebook: this });
-        c!.setUndoManager();
         this._ycellMapping.set(type, c);
       }
     });
@@ -621,4 +648,27 @@ export class YNotebook
 
   private _disableDocumentWideUndoRedo: boolean;
   private _ycellMapping: WeakMap<Y.Map<any>, YCellType> = new WeakMap();
+}
+
+/** Recursively sort JSON object keys without changing array order or input data. */
+function sortKeys<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map(item => sortKeys(item)) as T;
+  }
+  if (value !== null && typeof value === 'object') {
+    const sorted: Record<string, unknown> = {};
+    const entries = Object.entries(value).sort(([left], [right]) =>
+      left < right ? -1 : left > right ? 1 : 0
+    );
+    for (const [key, item] of entries) {
+      Object.defineProperty(sorted, key, {
+        value: sortKeys(item),
+        enumerable: true,
+        writable: true,
+        configurable: true
+      });
+    }
+    return sorted as T;
+  }
+  return value;
 }
